@@ -32,13 +32,13 @@ final class Settings {
     static let excludedSites = [
         "slack.com", "discord.com", "github.com", "x.com", "twitter.com", "linear.app", "notion.so", "notion.com", "notion.site",
         "web.whatsapp.com", "web.telegram.org", "chat.google.com", "teams.microsoft.com",
-        "teams.live.com", "figma.com", "roamresearch.com", "app.asana.com",
+        "teams.live.com", "figma.com", "roamresearch.com", "app.asana.com", "docs.google.com",
     ]
 
     /// Fallback when a browser doesn't expose the URL: tab-title suffixes those sites use.
     static let excludedTitleMarkers = [
         "- slack", "| slack", "discord", "· github", "- github", "linear", "| notion", "- notion",
-        " / x", "whatsapp", "telegram", "google chat", "microsoft teams", "– figma", "- figma",
+        " / x", "whatsapp", "telegram", "google chat", "microsoft teams", "– figma", "- figma", "- google docs",
     ]
 
     static let browsers: Set<String> = [
@@ -89,6 +89,15 @@ final class Settings {
     /// The list entry covering `host` ("github.com" covers "gist.github.com"), if any.
     func excludedSite(covering host: String) -> String? {
         excludedSites.first { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    /// Normalises what someone types ("https://www.X.com/home" → "x.com"). Nil if it isn't a site.
+    static func siteName(_ input: String) -> String? {
+        var s = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !s.contains("://") { s = "https://" + s }
+        guard var host = URL(string: s)?.host, host.contains("."), !host.contains(" ") else { return nil }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        return host
     }
 
     func setSiteExcluded(_ site: String, _ excluded: Bool) {

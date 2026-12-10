@@ -117,6 +117,9 @@ enum BrowserTab {
     static func currentHost(pid: pid_t) -> String? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
+        if let h = host(of: app) { return h }
+        // Chromium browsers (Dia, Arc, Brave…) may not build the page's accessibility tree until asked.
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         return host(of: app)
     }
 
@@ -126,16 +129,77 @@ enum BrowserTab {
         return host
     }
 
-    /// Walks up from the focused element to the web area, which carries the page URL.
+    /// The page URL of the focused tab. Walks up from the focused element and keeps the outermost
+    /// http(s) URL, so an iframe (Google Docs types into one at about:blank) doesn't hide the page.
+    /// Falls back to searching the focused window for a web area when nothing has focus.
     private static func focusedURL(_ app: AXUIElement) -> URL? {
+        var found: URL?
         var element: AXUIElement? = attribute(app, kAXFocusedUIElementAttribute)
-        for _ in 0..<40 {
-            guard let current = element else { return nil }
-            if let url: URL = attribute(current, "AXURL") { return url }
-            if let s: String = attribute(current, "AXURL") { return URL(string: s) }
+        for _ in 0..<60 {
+            guard let current = element else { break }
+            if let url = webURL(current) { found = url }
             element = attribute(current, kAXParentAttribute)
         }
+        if let found { return found }
+        // Dia keeps a hidden overlay panel as its "focused window"; the tab lives in the main window.
+        var windows: [AXUIElement] = []
+        if let w: AXUIElement = attribute(app, kAXFocusedWindowAttribute) { windows.append(w) }
+        if let w: AXUIElement = attribute(app, kAXMainWindowAttribute) { windows.append(w) }
+        if let all: [AXUIElement] = attribute(app, kAXWindowsAttribute) {
+            windows += all.filter { (attribute($0, kAXSubroleAttribute) as String?) == "AXStandardWindow" }.prefix(1)
+        }
+        for window in windows { if let url = firstWebArea(in: window) { return url } }
         return nil
+    }
+
+    /// Breadth-first search for the first web area with a page URL (the visible tab).
+    private static func firstWebArea(in root: AXUIElement) -> URL? {
+        var queue = [root]
+        var visited = 0
+        while !queue.isEmpty, visited < 400 {
+            let el = queue.removeFirst()
+            visited += 1
+            if let role: String = attribute(el, kAXRoleAttribute), role == "AXWebArea", let url = webURL(el) { return url }
+            if let kids: [AXUIElement] = attribute(el, kAXChildrenAttribute) { queue.append(contentsOf: kids) }
+        }
+        return nil
+    }
+
+    private static func webURL(_ element: AXUIElement) -> URL? {
+        var url: URL? = attribute(element, "AXURL")
+        if url == nil, let s: String = attribute(element, "AXURL") { url = URL(string: s) }
+        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
+    /// Diagnostic: the chain from the focused element up, with roles and URLs. Reads only.
+    static func describe(pid: pid_t) -> String {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        var lines: [String] = []
+        var element: AXUIElement? = attribute(app, kAXFocusedUIElementAttribute)
+        if element == nil { lines.append("no focused element") }
+        for _ in 0..<60 {
+            guard let current = element else { break }
+            let role: String = attribute(current, kAXRoleAttribute) ?? "?"
+            var u: String = ""
+            if let url: URL = attribute(current, "AXURL") { u = url.absoluteString }
+            else if let s: String = attribute(current, "AXURL") { u = s }
+            if role != "AXGroup" || !u.isEmpty { lines.append("\(role) \(u.prefix(60))") }
+            element = attribute(current, kAXParentAttribute)
+        }
+        if let w: AXUIElement = attribute(app, kAXFocusedWindowAttribute) {
+            lines.append("window web area: \(firstWebArea(in: w)?.host ?? "nil")")
+        }
+        if let wins: [AXUIElement] = attribute(app, kAXWindowsAttribute) {
+            for w in wins {
+                let t: String = attribute(w, kAXTitleAttribute) ?? "?"
+                let sub: String = attribute(w, kAXSubroleAttribute) ?? "?"
+                lines.append("WIN '\(t.prefix(40))' \(sub) web=\(firstWebArea(in: w)?.host ?? "nil")")
+            }
+        } else { lines.append("no focused window") }
+        return lines.joined(separator: " | ")
     }
 
     private static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {

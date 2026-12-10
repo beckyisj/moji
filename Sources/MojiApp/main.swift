@@ -37,6 +37,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     mojiLog("host-probe app=\(app?.bundleIdentifier ?? "?") host=\(host ?? "nil") off=\(self.controller.frontmostIsExcluded())")
                 }
             }
+            if let i = args.firstIndex(of: "--ax-dump"), i + 1 < args.count,
+               let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[i + 1]).first {
+                // Logs what Moji can read from that app's focused tab, without bringing it forward.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+                    mojiLog("ax-dump \(args[i + 1]): host=\(BrowserTab.currentHost(pid: app.processIdentifier) ?? "nil") :: \(BrowserTab.describe(pid: app.processIdentifier))")
+                }
+            }
             if let i = args.firstIndex(of: "--selftest"), i + 1 < args.count {
                 SelfTest.run(output: args[i + 1], controller: controller)
             }
@@ -93,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(site)
             }
         }
+        menu.addItem(sitesItem())
         menu.addItem(.separator())
 
         let toneMenu = NSMenu()
@@ -148,6 +156,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Settings.shared.enabled.toggle()
         controller.reset()
         updateIcon()
+    }
+
+    /// "Off on Websites" submenu: every site where Moji stays off. Untick one to turn Moji back on there.
+    private func sitesItem() -> NSMenuItem {
+        let sub = NSMenu()
+        sub.addItem(item("Add Website…", #selector(addSite)))
+        sub.addItem(.separator())
+        for site in Settings.shared.excludedSites.sorted() {
+            let row = item(site, #selector(toggleListedSite(_:)))
+            row.representedObject = site
+            row.state = .on
+            sub.addItem(row)
+        }
+        let parent = NSMenuItem(title: "Off on Websites", action: nil, keyEquivalent: "")
+        parent.submenu = sub
+        return parent
+    }
+
+    @objc private func toggleListedSite(_ sender: NSMenuItem) {
+        guard let site = sender.representedObject as? String else { return }
+        Settings.shared.setSiteExcluded(site, false)
+    }
+
+    @objc private func addSite() {
+        let alert = NSAlert()
+        alert.messageText = "Turn Moji off on a website"
+        alert.informativeText = "Type the site, e.g. docs.google.com. Subdomains are covered too."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = "docs.google.com"
+        if let site = targetSite, Settings.shared.excludedSite(covering: site) == nil { field.stringValue = site }
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Turn Off")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn, let site = Settings.siteName(field.stringValue) else { return }
+        Settings.shared.setSiteExcluded(site, true)
     }
 
     @objc private func toggleSite() {
